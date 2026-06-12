@@ -4,15 +4,11 @@ use axum::{
     routing::get,
     Router,
 };
+use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::{
-    net::SocketAddr,
-    process::{Child, Stdio},
-    sync::Arc,
-};
+use std::{net::SocketAddr, sync::Arc};
 use tokio::sync::Mutex;
-use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
 use webrtc::{
@@ -27,6 +23,7 @@ use webrtc::{
 use webrtc::api::media_engine::MediaEngine;
 use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
 
+use webrtc_server::ffmpeg::FfmpegWriter;
 
 #[derive(Serialize, Deserialize)]
 struct Signal {
@@ -127,9 +124,41 @@ async fn handle_connection(ws: WebSocket) -> Result<()> {
     }));
 
     //
+    // FfmpegWriter lives on a dedicated thread because ffmpeg-next types are
+    // not Send/Sync. The WebRTC callback queues VP8 payloads via mpsc.
+    //
+    let (vp8_tx, mut vp8_rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+    let _writer_thread = std::thread::Builder::new()
+        .name("ffmpeg-writer".into())
+        .spawn(move || {
+            let mut writer = match FfmpegWriter::new() {
+                Ok(w) => w,
+                Err(e) => {
+                    warn!("FfmpegWriter init failed: {e}");
+                    return;
+                }
+            };
+            info!("FfmpegWriter started on dedicated thread");
+            let mut frames: u64 = 0;
+            while let Some(payload) = vp8_rx.blocking_recv() {
+                if let Err(e) = writer.write(&payload) {
+                    warn!("Error writing to ffmpeg: {e}");
+                }
+                frames += 1;
+                if frames % 30 == 0 {
+                    info!("FfmpegWriter processed {frames} frames");
+                }
+            }
+            info!("FfmpegWriter thread exiting after {frames} frames");
+        });
+
+    //
     // Track reception
     //
+    let vp8_tx_track = vp8_tx.clone();
+
     pc.on_track(Box::new(move |track, _, _| {
+        let vp8_tx = vp8_tx_track.clone();
         Box::pin(async move {
             info!(
                 "track received id={} codec={:?}",
@@ -137,20 +166,26 @@ async fn handle_connection(ws: WebSocket) -> Result<()> {
                 track.codec().capability.mime_type
             );
 
-            loop {
-                match track.read_rtp().await {
-                    Ok((pkt, _)) => {
-                        info!(
-                            "rtp seq={} payload={}",
-                            pkt.header.sequence_number,
-                            pkt.payload.len()
-                        );
-                    }
+            let mut frame_count: u64 = 0;
 
-                    Err(err) => {
-                        info!("track ended: {err}");
+            loop {
+                let (rtp_packet, _) = match track.read_rtp().await {
+                    Ok(pkt) => pkt,
+                    Err(e) => {
+                        warn!("Error reading RTP: {}", e);
                         break;
                     }
+                };
+
+                let payload: Bytes = rtp_packet.payload;
+                if vp8_tx.send(payload).is_err() {
+                    warn!("FfmpegWriter channel closed; stopping track");
+                    break;
+                }
+
+                frame_count += 1;
+                if frame_count % 30 == 0 {
+                    info!("Received {} frames", frame_count);
                 }
             }
         })
