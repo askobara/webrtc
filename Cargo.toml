@@ -1,0 +1,20 @@
+[package]
+name = "webrtc-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+webrtc = "0.17"
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws"] }
+axum-extra = { version = "0.10", features = ["typed-header"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
+bytes = "1"
