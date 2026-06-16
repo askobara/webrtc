@@ -1,5 +1,4 @@
 use anyhow::Result;
-// use byteorder::{LittleEndian, WriteBytesExt};
 use bytes::{Bytes, BytesMut};
 use ffmpeg_next::{
     codec::{self, Id},
@@ -14,8 +13,8 @@ use yuv::{
 };
 
 /// DeviceWriter is used to take RTP packets and write them to an IVF on disk
-pub struct DeviceWriter<W: for<'a> OutputStream<'a, Item = [u8]>> {
-    stream: W,
+pub struct DeviceWriter<S: for<'a> OutputStream<'a, Item = [u8]>> {
+    stream: S,
     count: u64,
     seen_key_frame: bool,
     current_frame: Option<BytesMut>,
@@ -34,9 +33,9 @@ fn make_raw_vp8_decoder() -> Result<decoder::Video> {
     }
 }
 
-impl<W: for<'a> OutputStream<'a, Item = [u8]>> DeviceWriter<W> {
+impl<S: for<'a> OutputStream<'a, Item = [u8]>> DeviceWriter<S> {
     /// new initialize a new IVF writer with an io.Writer output
-    pub fn new(stream: W, header: &IVFFileHeader) -> Result<Self> {
+    pub fn new(stream: S, header: &IVFFileHeader) -> Result<Self> {
         let w = DeviceWriter {
             stream,
             count: 0,
@@ -174,12 +173,13 @@ impl<W: for<'a> OutputStream<'a, Item = [u8]>> DeviceWriter<W> {
     }
 
     /// close stops the recording
-    fn close(&mut self) -> Result<()> {
+    pub fn close(&mut self) -> Result<()> {
         // Update the frame count
         // self.writer.seek(SeekFrom::Start(24))?;
         // self.writer.write_u32::<LittleEndian>(self.count as u32)?;
         //
         // self.writer.flush()?;
+        self.stream.stop();
         Ok(())
     }
 }

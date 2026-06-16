@@ -180,14 +180,15 @@ async fn handle_connection(ws: WebSocket) -> Result<()> {
     }));
 
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
 
-    // async task: drives select!
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(tokio::time::Duration::from_millis(33)); // ~30 FPS
         loop {
             tokio::select! {
                 Some(pkt) = rx_track.recv() => cmd_tx.send(Cmd::New(pkt)).unwrap(),
                 _ = ticker.tick() => cmd_tx.send(Cmd::Repeat).unwrap(),
+                _ = &mut stop_rx => break,
             }
         }
     });
@@ -286,6 +287,7 @@ async fn handle_connection(ws: WebSocket) -> Result<()> {
         }
     }
 
+    let _ = stop_tx.send(());     // break the producer
     Ok(())
 }
 
